@@ -1,10 +1,10 @@
 import sys, os, json, re, signal, subprocess, time, shlex, typing
 from datetime import datetime
 from pathlib import Path
-# try:
-from pynput import keyboard
-# except ImportError:
-    # keyboard = None
+try:
+    from pynput import keyboard
+except ImportError:
+    keyboard = None
 from PyQt5.QtWidgets import (QApplication, QMainWindow, QVBoxLayout, QWidget, QPushButton, QLabel, QSlider, QHBoxLayout, QLineEdit, QGroupBox, QFormLayout, QComboBox, QDoubleSpinBox, QCheckBox, QTextEdit, QStyle, QSystemTrayIcon, QMenu, QStyleFactory, QFileDialog, QStackedWidget, QSpacerItem, QSizePolicy)
 from PyQt5.QtCore import Qt, QProcess, pyqtSignal, QByteArray
 import PyQt5.QtGui as QtGui
@@ -246,9 +246,13 @@ class CompactApp(QMainWindow):
         piper_layout = QVBoxLayout(self.piper_page)
         piper_layout.setContentsMargins(0, 0, 0, 0)
         
+        text_input_row = QHBoxLayout()
         self.tts_text_input = QLineEdit()
         self.tts_text_input.setPlaceholderText("Type or select text to speak…")
-        piper_layout.addWidget(self.tts_text_input)
+        self.import_file_btn = QPushButton("Import File")
+        text_input_row.addWidget(self.tts_text_input)
+        text_input_row.addWidget(self.import_file_btn)
+        piper_layout.addLayout(text_input_row)
         
         # Piper settings group
         self.piper_group = QGroupBox("Voice & Advanced Settings")
@@ -382,6 +386,7 @@ class CompactApp(QMainWindow):
         self.set_path_btn.clicked.connect(self.select_piper_path)
         self.rescan_btn.clicked.connect(self.scan_piper_models)
         self.preview_btn.clicked.connect(self.preview_voice)
+        self.import_file_btn.clicked.connect(self.import_text_file)
         self.volume_slider.valueChanged.connect(self.update_volume_icon)
         self.log_signal.connect(self.log_message)
         self.hotkey_status_signal.connect(self.on_hotkey_toggle)
@@ -592,6 +597,17 @@ class CompactApp(QMainWindow):
             self.log_message(f"[INFO] Piper path set to: {self.piper_path}")
             self.scan_piper_models()
 
+    def import_text_file(self):
+        options = QFileDialog.Options()
+        file_path, _ = QFileDialog.getOpenFileName(self, "Import Text File", "", "Text Files (*.txt);;All Files (*)", options=options)
+        if file_path:
+            try:
+                with open(file_path, 'r', encoding='utf-8') as f:
+                    self.tts_text_input.setText(f.read())
+                self.log_message(f"[INFO] Imported text from: {file_path}")
+            except Exception as e:
+                self.log_message(f"[ERROR] Failed to read file '{file_path}': {e}", "red")
+
     def scan_piper_models(self):
         self.log_message(f"[INFO] Scanning '{self.piper_path}'...")
         current_model = self.model_combo.currentText()
@@ -643,7 +659,7 @@ class CompactApp(QMainWindow):
     def is_multi_speaker(self, model_file: str):
         return self.speaker_combo.count() > 1 and self.speaker_combo.isEnabled()
 
-    def on_hotkey_press(self, key: keyboard.Key):
+    def on_hotkey_press(self, key: 'keyboard.Key'):
         now = time.time()
         if key == keyboard.Key.shift_l:
             if now - self.last_lshift_press_time < 0.4:
@@ -824,13 +840,18 @@ class TextProcessorEngine:
         # 1. Normalize all newlines to Unix style
         text = text.replace('\r\n', '\n')
 
-        # 2. Replace single newlines with a space, preserving paragraph breaks (double newlines)
-        # This regex replaces a newline that is NOT followed by another newline.
-        # It effectively turns soft wraps into spaces.
-        text = re.sub(r'(?<!\n)\n(?!\n)', ' ', text)
+        # 2. Replace single newlines with a period and space to create sentence breaks
+        # This helps create pauses for list items or short sentences on separate lines.
+        text = re.sub(r'(?<!\n)\n(?!\n)', '. ', text)
 
-        # 3. Collapse multiple newlines into exactly two newlines (paragraph breaks)
+        # 3. Collapse multiple newlines into paragraph breaks (which are preserved)
         text = re.sub(r'\n{2,}', '\n\n', text)
+
+        # 4. Clean up punctuation artifacts
+        # Remove space before punctuation: "Hello ." -> "Hello."
+        text = re.sub(r'\s+([.,?!])', r'\1', text)
+        # Handle cases where a period was added after existing punctuation: "Hello.. " -> "Hello. "
+        text = re.sub(r'([.,?!])\s*\.', r'\1', text)
         return text
 
     def _apply_block_replacements(self, text: str) -> str:
